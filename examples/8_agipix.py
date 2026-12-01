@@ -22,7 +22,7 @@ _bootstrap_parser.add_argument("--environment", default="AKW_C")
 _bootstrap_parser.add_argument("--splat-mode", action="store_true")
 _bootstrap_args, _ = _bootstrap_parser.parse_known_args()
 # Gaussian-splat environments are neither rendered nor seen by RTX lidar while motion BVH is on.
-SPLAT_ENVIRONMENTS = ("HV22_FOREST",)
+SPLAT_ENVIRONMENTS = ("HV22_FOREST", "DEAD_WOOD")
 simulation_app = SimulationApp({
     "headless": _bootstrap_args.headless,
     "enable_motion_bvh": _bootstrap_args.environment not in SPLAT_ENVIRONMENTS,
@@ -198,6 +198,12 @@ class AgipixApp:
         # Compose the scene before vehicle/RTX sensor creation. The asynchronous
         # GUI loader can otherwise race sensor initialization in standalone runs.
         self.pg.load_asset(FLAT_ENVIRONMENTS[self.environment], "/World/layout")
+        from agipix_test_obstacles import add_boxes, boxes_from_env
+
+        test_boxes = boxes_from_env()  # AGIPIX_TEST_BOXES; unset = none
+        if test_boxes:
+            paths = add_boxes(omni.usd.get_context().get_stage(), test_boxes)
+            carb.log_warn("Test obstacles (AGIPIX_TEST_BOXES): " + str(list(zip(paths, test_boxes))))
         # This environment's renderer choices are reversible and have no frame
         # callback. The common shutdown hook also covers construction failures.
         global _environment_render_scope
@@ -286,18 +292,23 @@ class AgipixApp:
         return config_multirotor
 
     def _spawn_vehicle(self):
+        from agipix_feet import SPAWN_HEIGHT, add_foot_colliders
+
         config_multirotor = self._build_vehicle_config()
 
         self.drone = Multirotor(
             f"/World/{self.vehicle_name}",
             ROBOTS["Agipix v2"],
             self.id,
-            [0.0, 0.0, 0.07],
+            [0.0, 0.0, SPAWN_HEIGHT],
             Rotation.from_euler("XYZ", [0.0, 0.0, 0.0], degrees=True).as_quat(),
             config=config_multirotor,
         )
 
         self._resolve_vehicle_material_assets()
+        # Real landing-gear height (agipix_feet.py): the body origin rests 0.0914 m above the floor.
+        feet = add_foot_colliders(omni.usd.get_context().get_stage(), self.drone.prim_path + "/body")
+        carb.log_info("Agipix foot colliders: " + ", ".join(feet))
 
     def _resolve_vehicle_material_assets(self):
         """Resolve the bundled Agipix model's legacy materials against this installation."""

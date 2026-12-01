@@ -70,6 +70,11 @@ FLAT_ENVIRONMENTS = {
     "FOREST_SNOW": WORLDS_ASSETS + "/isaac_envs/forest_snow.usd",
     "FOREST_MID_SNOW": WORLDS_ASSETS + "/isaac_envs/forest_mid_snow.usd",
     "FOREST_PINE_HILLS": WORLDS_ASSETS + "/isaac_envs/forest_pine_hills.usd",
+    # Gaussian-splat forest + lidar/collision meshes, built by scripts/build_dead_wood.py. DEAD_WOOD: cameras
+    # see the splat, needs motion BVH off, the RTX lidar also hits the Gaussians. DEAD_WOOD_MESH: no splat,
+    # the lidar sees exactly the delivered meshes (and cameras see them too).
+    "DEAD_WOOD": WORLDS_ASSETS + "/isaac_envs/dead_wood.usda",
+    "DEAD_WOOD_MESH": WORLDS_ASSETS + "/isaac_envs/dead_wood_mesh.usda",
 }
 
 OMNIVERSE_ENVIRONMENTS = {

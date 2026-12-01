@@ -6,7 +6,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 from agipix_flow import (FlowRangeEmulator, FlowRangeSettings, PIXART_COUNT_RAD, PX4_FLOW_PARAMS,
-                         PX4_FLOW_PARAMS_SIM_ONLY, apply_px4_param_env)
+                         PX4_FLOW_PARAMS_SIM_ONLY, apply_px4_param_env, flow_params)
 
 DT = 0.004
 
@@ -94,7 +94,7 @@ class ValidityTest(unittest.TestCase):
         self.assertTrue(all(r["current_distance"] < 8 and r["signal_quality"] == 100 for r in ranges))
 
     def test_sensor_inside_the_floor_reads_too_close(self):
-        # Sim landing gear: body origin 0.066 m above the floor, sensor points 11-15 mm below it.
+        # A sensor point inside the floor (the pre-feet sim gear rested at 0.066 m; now a hard touchdown).
         e, flows, ranges = fly(FlowRangeSettings(), np.eye(3), np.zeros(3), np.zeros(3), 0.066,
                                cast=flat_ground_closed())
         self.assertTrue(flows and all(m["quality"] == 10 for m in flows))
@@ -149,6 +149,27 @@ class ParamTest(unittest.TestCase):
         self.assertEqual(applied["EKF2_MIN_RNG"], "0.1")
         self.assertEqual(env["PX4_PARAM_EKF2_OF_POS_Z"], "0.0767")
         self.assertEqual(len(applied), len(PX4_FLOW_PARAMS) + len(PX4_FLOW_PARAMS_SIM_ONLY))
+
+    def test_height_policy_default_is_the_study_set(self):
+        env = {}
+        applied = apply_px4_param_env(env)
+        self.assertEqual(applied["EKF2_RNG_A_HMAX"], "5.0")
+        self.assertNotIn("PX4_PARAM_MPC_ALT_MODE", env)
+        self.assertEqual(flow_params(environ={}), {**PX4_FLOW_PARAMS, **PX4_FLOW_PARAMS_SIM_ONLY})
+
+    def test_altitude_policy_keeps_range_out_of_the_height_in_flight(self):
+        env = {"AGIPIX_FLOW_HEIGHT_POLICY": "altitude", "PX4_PARAM_EKF2_HGT_REF": "3"}
+        applied = apply_px4_param_env(env)
+        self.assertEqual(env["PX4_PARAM_MPC_ALT_MODE"], "0")
+        self.assertEqual(env["PX4_PARAM_EKF2_RNG_CTRL"], "1")
+        # Conditional range height starts below 0.7 * A_HMAX: only the last ~0.2 m before touchdown.
+        self.assertLess(0.7 * float(applied["EKF2_RNG_A_HMAX"]), 0.25)
+        self.assertGreater(0.7 * float(applied["EKF2_RNG_A_HMAX"]), float(applied["EKF2_MIN_RNG"]))
+        self.assertEqual(applied["EKF2_HGT_REF"], "3")
+        # Baro deadzone zone ends where the conditional range height window starts.
+        self.assertLessEqual(float(applied["EKF2_GND_MAX_HGT"]), 0.7 * float(applied["EKF2_RNG_A_HMAX"]) + 1e-6)
+        with self.assertRaises(ValueError):
+            flow_params(environ={"AGIPIX_FLOW_HEIGHT_POLICY": "nope"})
 
     def test_positions_are_frd_of_the_flu_mounts(self):
         s = FlowRangeSettings()

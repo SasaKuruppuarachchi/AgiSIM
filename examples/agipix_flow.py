@@ -87,9 +87,10 @@ class FlowRangeSettings:
     range_noise_m: float = 0.005
     range_noise_rel: float = 0.0025
     # Rays start this far up the sensor axis (inside the vehicle, whose colliders are skipped) and the
-    # lift is subtracted, so a sensor point that ends up inside the floor still measures (<= 0 m).
-    # The sim landing gear rests the body origin 0.066 m above the floor, the real drone 0.0914 m,
-    # which puts both sensor points ~11-15 mm below the sim floor while landed.
+    # lift is subtracted, so a sensor point that ends up inside geometry (a hard or tilted touchdown,
+    # landing on an edge) still measures (<= 0 m). Since the foot colliders (agipix_feet.py) the sim
+    # vehicle rests at the real 0.0914 m, so landed the ToF face is 10.0 mm and the flow sensor
+    # 14.7 mm above the floor, as on the drone (before them it rested at 0.066 m, sensors in the floor).
     ray_lift: float = 0.1
     seed: int = 11
 
@@ -128,7 +129,10 @@ PX4_FLOW_PARAMS = {
     "EKF2_RNG_A_VMAX": "1.0",
     "EKF2_RNG_QLTY_T": "1.0",
     # IMU height above the floor on the feet = the range after EKF2's lever-arm correction
-    # (0.010 m reading + 0.0814 m offset; real drone, measured), substituted while landed.
+    # (0.010 m gap + 0.0814 m offset), substituted while landed. The sim IMU is at the body origin,
+    # which rests 0.0914 m up on the foot colliders (agipix_feet.REST_HEIGHT), so this is now exact
+    # in the sim too. On the drone the Cube IMU sits ~31 mm above the CAD origin: use its own lever
+    # arms there (EKF2_OF_POS_Z 0.108, EKF2_RNG_POS_Z 0.112, EKF2_MIN_RNG 0.122 with EKF2_IMU_POS_* 0).
     "EKF2_MIN_RNG": "0.091",
     "SENS_FLOW_ROT": "0",            # board X = body X (ARK silkscreen, FRD)
     "SENS_FLOW_MINHGT": "0.08",
@@ -141,11 +145,42 @@ PX4_FLOW_PARAMS_SIM_ONLY = {"EKF2_OF_DELAY": "0", "EKF2_RNG_DELAY": "0"}
 # Drone only (DroneCAN): UAVCAN_SUB_FLOW 1, UAVCAN_SUB_RNG 1, UAVCAN_RNG_MIN 0.08, UAVCAN_RNG_MAX 50.
 
 
-def apply_px4_param_env(environ=None):
-    """Export the parameter set as PX4_PARAM_* (read by the SITL rcS) unless already set."""
+# Height policy (range_height_policy_2026-11-25): the range must not change the flown altitude.
+# AGIPIX_FLOW_HEIGHT_POLICY=altitude applies these on top of PX4_FLOW_PARAMS; "terrain" (the default)
+# keeps the 2026-11-21 study set (range = height reference when low and slow, terrain hold).
+# - EKF2_RNG_A_HMAX 0.3 (below the documented 1.0 minimum; PX4 accepts it): conditional range height
+#   only below 0.21 m HAGL (takeoff/landing); in flight range is terrain/HAGL only, so EV (or, after
+#   EV loss, the baro) stays the height reference: the fallback list for HGT_REF EV is EV, RANGE,
+#   BARO and RANGE is skipped while not fused as height.
+# - MPC_ALT_MODE 0: Position/Altitude mode holds the local altitude, never the distance to ground
+#   (PX4 default 2 = terrain hold when slow).
+# - EKF2_HGT_REF 3: vision is the height reference (the sim launcher default and the drone's value).
+# - EKF2_GND_MAX_HGT 0.2 (default 0.5): the baro ground-effect deadzone (EKF2_GND_EFF_DZ, negative
+#   innovations ignored) only where range height takes over anyway. With 0.5, after EV loss below 0.5 m
+#   HAGL the baro can no longer pull the estimate down and the drone sank into a box (2 of 2 sim runs).
+PX4_FLOW_HEIGHT_POLICIES = {
+    "terrain": {},
+    "altitude": {"EKF2_RNG_CTRL": "1", "EKF2_RNG_A_HMAX": "0.3", "EKF2_HGT_REF": "3", "MPC_ALT_MODE": "0",
+                 "EKF2_GND_MAX_HGT": "0.2"},
+}
+
+
+def flow_params(policy=None, environ=None):
+    environ = os.environ if environ is None else environ
+    policy = policy or environ.get("AGIPIX_FLOW_HEIGHT_POLICY", "terrain")
+    if policy not in PX4_FLOW_HEIGHT_POLICIES:
+        raise ValueError(f"AGIPIX_FLOW_HEIGHT_POLICY={policy!r}; expected one of {sorted(PX4_FLOW_HEIGHT_POLICIES)}")
+    return {**PX4_FLOW_PARAMS, **PX4_FLOW_HEIGHT_POLICIES[policy], **PX4_FLOW_PARAMS_SIM_ONLY}
+
+
+def apply_px4_param_env(environ=None, policy=None):
+    """Export the parameter set as PX4_PARAM_* (read by the SITL rcS) unless already set.
+    The height-policy values override the launcher's defaults (EKF2_HGT_REF) only through setdefault,
+    so an explicit PX4_PARAM_* from the caller still wins."""
     environ = os.environ if environ is None else environ
     applied = {}
-    for name, value in {**PX4_FLOW_PARAMS, **PX4_FLOW_PARAMS_SIM_ONLY}.items():
+    params = flow_params(policy, environ)
+    for name, value in params.items():
         key = "PX4_PARAM_" + name
         environ.setdefault(key, value)
         applied[name] = environ[key]

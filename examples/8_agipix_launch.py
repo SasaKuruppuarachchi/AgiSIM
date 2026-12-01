@@ -224,6 +224,11 @@ def _launch_plan(args: argparse.Namespace, passthrough: list[str]) -> tuple[list
     for key in CLEAN_ENV_KEYS:
         env.pop(key, None)
     env.update(PX4_DEFAULTS)
+    # An explicit PX4_PARAM_* in the caller's environment wins over the sim default (as the --flow
+    # parameter set does in 8_agipix.py), so a test can boot PX4 with e.g. another EKF2_HGT_REF.
+    param_overrides = {key: os.environ[key] for key in PX4_DEFAULTS
+                       if key.startswith("PX4_PARAM_") and key in os.environ}
+    env.update(param_overrides)
     env.update({
         "ISAACSIM_PATH": str(isaac_root),
         "ISAAC_ROS_ENV_SCRIPT": str(ISAAC_ROS_ENV_SCRIPT),
@@ -254,6 +259,7 @@ def _launch_plan(args: argparse.Namespace, passthrough: list[str]) -> tuple[list
         "isaac_ros_env_script": str(ISAAC_ROS_ENV_SCRIPT),
         "pegasus_python_path": str(PEGASUS_EXTENSION),
         "px4_defaults": PX4_DEFAULTS,
+        "px4_param_overrides": param_overrides,
         "kit_args": canonical_args[canonical_args.index("--/renderer/multiGpu/enabled=false"):],
     }
     if args.leds:

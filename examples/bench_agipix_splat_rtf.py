@@ -135,7 +135,7 @@ def system_summary(path, start, end):
 def launch():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--output", type=Path, required=True, help="New evidence directory; never overwritten.")
-    parser.add_argument("--environments", nargs="+", choices=("FOREST_FI", "FOREST_SNOW", "FOREST_MID_SNOW", "FOREST_PINE_HILLS", "AKW_C"), default=["FOREST_FI", "AKW_C"])
+    parser.add_argument("--environments", nargs="+", choices=("FOREST_FI", "FOREST_SNOW", "FOREST_MID_SNOW", "FOREST_PINE_HILLS", "AKW_C", "DEAD_WOOD", "DEAD_WOOD_MESH"), default=["FOREST_FI", "AKW_C"])
     parser.add_argument("--modes", nargs="+", choices=tuple(MODES), default=list(MODES))
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--seconds", type=float, default=60.0)

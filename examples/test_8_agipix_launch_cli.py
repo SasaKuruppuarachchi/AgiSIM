@@ -47,6 +47,19 @@ class HospitalFlight25CliTest(unittest.TestCase):
         self.assertIn("no Python flight loop", plan["flight_loop"])
         self.assertNotIn("AGIPIX_ENVIRONMENT_LOADED", result.stdout)
 
+    def test_explicit_px4_param_env_overrides_the_sim_default(self) -> None:
+        import os
+        env = dict(os.environ, PX4_PARAM_EKF2_HGT_REF="0")
+        env.pop("PX4_PARAM_EKF2_EV_CTRL", None)
+        result = subprocess.run([sys.executable, str(SCRIPT), "--print-command"], check=False,
+                                capture_output=True, text=True, timeout=10, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("PX4_PARAM_EKF2_HGT_REF=0\n", result.stdout)
+        self.assertIn("PX4_PARAM_EKF2_EV_CTRL=15\n", result.stdout)
+        plan = json.loads(result.stdout.split("\nLaunch command (cleaned environment):\n")[0])
+        self.assertEqual(plan["px4_param_overrides"], {"PX4_PARAM_EKF2_HGT_REF": "0"})
+        self.assertEqual(plan["px4_defaults"]["PX4_PARAM_EKF2_HGT_REF"], "3")
+
     def test_hospital_resolves_to_local_pegasus_usd_without_loading_simulator(self) -> None:
         result = self.run_cli("--preflight", "--environment", "Hospital", "--gui",
                               "--namespace", "drone", "--id", "2")
@@ -82,6 +95,26 @@ class HospitalFlight25CliTest(unittest.TestCase):
                 self.assertEqual(plan["physics_dt"], 0.004)
                 self.assertTrue(plan["lidar_timestamps"])
                 self.assertNotIn("AGIPIX_ENVIRONMENT_LOADED", result.stdout)
+
+    def test_dead_wood_worlds_resolve_and_disable_motion_bvh_only_with_the_splat(self) -> None:
+        for env, wrapper in (("DEAD_WOOD", "dead_wood.usda"), ("DEAD_WOOD_MESH", "dead_wood_mesh.usda")):
+            for flags in (("--headless",), ("--gui", "--splat-mode")):
+                with self.subTest(environment=env, flags=flags):
+                    result = self.run_cli("--environment", env, *flags, "--print-command")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    plan_text, command_text = result.stdout.split("\nLaunch command (cleaned environment):\n")
+                    plan = json.loads(plan_text)
+                    command = shlex.split(command_text.splitlines()[0])
+                    self.assertTrue(plan["environment_asset"].endswith(f"isaac_envs/{wrapper}"))
+                    self.assertTrue(plan["environment_asset_exists"])
+                    self.assertEqual(command[command.index("--environment") + 1], env)
+                    self.assertNotIn("AGIPIX_ENVIRONMENT_LOADED", result.stdout)
+        # 8_agipix.py must turn motion BVH off for the Gaussian world (else nothing renders), not for the mesh one.
+        source = SCRIPT.with_name("8_agipix.py").read_text()
+        line = next(l for l in source.splitlines() if l.startswith("SPLAT_ENVIRONMENTS = "))
+        environments = eval(line.split("=", 1)[1])  # a literal tuple of names
+        self.assertIn("DEAD_WOOD", environments)
+        self.assertNotIn("DEAD_WOOD_MESH", environments)
 
     def test_chase_camera_switches_reach_the_canonical_script(self) -> None:
         for options, enabled, headless, disabled_flag in (
