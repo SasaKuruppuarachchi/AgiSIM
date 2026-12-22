@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Isaac Sim side only (bundled Jazzy, Isaac Sim >= 6.3), used by scripts/isaac_ros_env.sh.
+     Jazzy changed the layout of ROS's node-discovery record (ros_discovery_info: 16-byte GID, was 24 in Humble), so
+     Humble peers misread it: "invalid data size" errors, and `ros2 node list` crashes. Not trading that one topic
+     keeps the Humble graph intact. Topics and services are discovered by DDS itself and are not affected; Isaac's
+     nodes are simply not listed by `ros2 node list` in the container. -->
+<CycloneDDS xmlns="https://cdds.io/config">
+  <Domain Id="any">
+    <Partitioning>
+      <IgnoredPartitions>
+        <IgnoredPartition DCPSPartitionTopic="*.ros_discovery_info"/>
+      </IgnoredPartitions>
+    </Partitioning>
+  </Domain>
+</CycloneDDS>

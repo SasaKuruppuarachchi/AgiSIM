@@ -60,6 +60,9 @@ class Lidar(GraphicalSensor):
         if self._aux_output_level not in (None, "NONE", "BASIC", "EXTRA", "FULL"):
             raise ValueError("Invalid lidar aux_output_level")
 
+        # Number of 0.1 s scans before the Mid_360_NR pattern repeats (None = profile default).
+        self._emitter_states = config.get("emitter_states", None)
+
         self._sensor = None
 
     def initialize(self, vehicle):
@@ -80,14 +83,25 @@ class Lidar(GraphicalSensor):
             else self._sensor_configuration.get("sensor_configuration", "Example_Rotary")
         )
 
-        _, self._sensor = omni.kit.commands.execute(
-            "IsaacSensorCreateRtxLidar",
-            path=self._lidar_name,
-            parent=self._vehicle.prim_path + "/body",
-            config=sensor_cfg,
-            translation=(self._position[0], self._position[1], self._position[2]),
-            orientation=Gf.Quatd(self._orientation[0], self._orientation[1], self._orientation[2], self._orientation[3])
-        )
+        if sensor_cfg == "Mid_360_NR":
+            # Non-repetitive Mid-360 (Isaac Sim 6.3 or later), authored from the scan model instead of an asset file.
+            from pegasus.simulator.logic.graphical_sensors.mid360_profile import DEFAULT_STATES, author_mid360
+
+            self._sensor = author_mid360(
+                omni.usd.get_context().get_stage(), self._stage_prim_path, self._emitter_states or DEFAULT_STATES
+            )
+            xform = UsdGeom.Xformable(self._sensor)
+            xform.AddTranslateOp().Set(Gf.Vec3d(*[float(v) for v in self._position]))
+            xform.AddOrientOp(UsdGeom.XformOp.PrecisionDouble).Set(Gf.Quatd(*[float(v) for v in self._orientation]))
+        else:
+            _, self._sensor = omni.kit.commands.execute(
+                "IsaacSensorCreateRtxLidar",
+                path=self._lidar_name,
+                parent=self._vehicle.prim_path + "/body",
+                config=sensor_cfg,
+                translation=(self._position[0], self._position[1], self._position[2]),
+                orientation=Gf.Quatd(self._orientation[0], self._orientation[1], self._orientation[2], self._orientation[3])
+            )
         if self._aux_output_level is not None:
             self._sensor.CreateAttribute(
                 "_replicator:rendervar:GenericModelOutput:channels",

@@ -23,6 +23,9 @@ class ChaseCameraSettings:
 
 # Indoor corridors and rooms: a 4 m boom puts the camera behind walls, so sit closer and lower.
 INDOOR_SETTINGS = ChaseCameraSettings(distance=2.0, height=0.9, pitch_degrees=20.0)
+# Fast flight between trees: close behind the drone on its own path, so trunks rarely hide it.
+CLOSE_SETTINGS = ChaseCameraSettings(distance=2.0, height=0.55, pitch_degrees=12.0, velocity_time_constant=0.5,
+                                     position_time_constant=0.08, yaw_rate_degrees=150.0)
 OUTDOOR_ENVIRONMENTS = frozenset({"FOREST_FI", "FOREST_SNOW", "FOREST_MID_SNOW", "FOREST_PINE_HILLS"})
 
 

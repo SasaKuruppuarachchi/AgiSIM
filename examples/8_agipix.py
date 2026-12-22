@@ -1,12 +1,13 @@
 #!/usr/bin/env python
 """
-Agipix PX4 + ROS2 standalone example for Isaac Sim 6.0.
+Agipix PX4 + ROS2 standalone example for Isaac Sim 6.3 (6.0.1 also works).
 """
 
 import argparse
 import math
 import os
 from pathlib import Path
+import signal
 import sys
 import time
 
@@ -90,13 +91,15 @@ class AgipixApp:
     def __init__(self, namespace="drone", vehicle_id=0, physics_dt=DEFAULT_PHYSICS_DT,
                  lidar_timestamps=False, environment="AKW_C", px4_dir=None,
                  gui=False, chase_cam=True, splat_mode=False, splat_depth=False, splat_out=None,
-                 save_splat=False, leds=False, livox_imu=False, record_video=None, flow=False):
+                 save_splat=False, leds=False, livox_imu=False, record_video=None, flow=False,
+                 lidar_profile="Mid_360", video_view="auto"):
         if not math.isfinite(physics_dt) or physics_dt <= 0:
             raise ValueError("physics_dt must be a finite, positive number of seconds")
         self.namespace = namespace
         self.id = vehicle_id
         self.vehicle_name = f"{self.namespace}{self.id}"
         self.lidar_timestamps = lidar_timestamps
+        self.lidar_profile = lidar_profile
         if environment not in FLAT_ENVIRONMENTS:
             raise ValueError("Unknown environment: " + environment)
         self.environment = environment
@@ -157,13 +160,14 @@ class AgipixApp:
             if hardware:
                 carb.log_info("Camera hardware meshes: " + ", ".join(hardware))
             if record_video is not None:
-                from agipix_chase_camera import settings_for_environment
+                from agipix_chase_camera import CLOSE_SETTINGS, settings_for_environment
                 from agipix_video import VideoRecorder
 
                 state = self.drone._state
                 self._video = VideoRecorder(
                     self.stage, self.drone.prim_path, SimulationManager.get_simulation_time(),
-                    settings_for_environment(self.environment), record_video, self.environment,
+                    CLOSE_SETTINGS if video_view == "close" else settings_for_environment(self.environment),
+                    record_video, self.environment,
                     state_fn=lambda: (state.position, state.linear_velocity),
                 )
             self.node.enable_splat_preview()
@@ -197,7 +201,14 @@ class AgipixApp:
         self.pg.initialize_world()
         # Compose the scene before vehicle/RTX sensor creation. The asynchronous
         # GUI loader can otherwise race sensor initialization in standalone runs.
-        self.pg.load_asset(FLAT_ENVIRONMENTS[self.environment], "/World/layout")
+        from agipix_asset_paths import redirect_asset_paths
+
+        environment_file = FLAT_ENVIRONMENTS[self.environment]
+        self._environment_layer, redirected = redirect_asset_paths(
+            environment_file, carb.settings.get_settings().get("/persistent/isaac/asset_root/default"))
+        if redirected:
+            carb.log_warn(f"{redirected} asset paths of {self.environment} redirected to the local asset pack")
+        self.pg.load_asset(environment_file, "/World/layout")
         from agipix_test_obstacles import add_boxes, boxes_from_env
 
         test_boxes = boxes_from_env()  # AGIPIX_TEST_BOXES; unset = none
@@ -279,7 +290,7 @@ class AgipixApp:
                 config={
                     "position": np.array(self.lidar_trans),
                     "orientation": np.array(self.lidar_ori),
-                    "sensor_configuration": "Mid_360",
+                    "sensor_configuration": self.lidar_profile,
                     "frame_id": "lidar_link",
                     "show_render": False,
                     "frequency": 10,
@@ -481,7 +492,15 @@ class AgipixApp:
         self.timeline.pause()
         carb.log_error('Stopping owned Agipix simulation: ' + reason)
 
+    def _request_stop(self, signum, frame):
+        """Ctrl+C or SIGTERM: leave the loop so that PX4, recorders and logs close; a second signal ends at once."""
+        self.stop_sim = True
+        signal.signal(signum, signal.SIG_DFL)
+
     def run(self):
+        # Isaac's own SIGINT handler exits without our clean-up and leaves PX4 running.
+        signal.signal(signal.SIGINT, self._request_stop)
+        signal.signal(signal.SIGTERM, self._request_stop)
         try:
             self.timeline.play()
             if self._splat_recorder is not None:
@@ -581,12 +600,16 @@ def parse_cli_args():
     parser.add_argument("--splat-out", type=Path,
                         help="New dataset directory; requires --save-splat "
                              "(default: ~/agipix_splat/<environment>_<timestamp>).")
+    parser.add_argument("--video-view", choices=("auto", "close"), default="auto",
+                        help="Chase view of --record-video: auto (by environment) or close behind the drone (fast flight).")
     parser.add_argument("--record-video", type=Path, metavar="DIR",
                         help="Record a 10 Hz chase-camera view plus the four onboard cameras into a new DIR "
                              "(requires --splat-mode; compose with agipix_video_compose.py).")
     parser.add_argument("--environment", choices=tuple(FLAT_ENVIRONMENTS), default="AKW_C",
                         help="Installed environment to load (default: AKW_C).")
     parser.add_argument("--px4-dir", help="PX4 source/build directory (defaults to Pegasus configuration).")
+    parser.add_argument("--lidar-profile", choices=("Mid_360", "Mid_360_NR"), default="Mid_360",
+                        help="Mid_360: 40-line rotary approximation; Mid_360_NR: measured non-repetitive scan (Isaac Sim 6.3).")
     parser.add_argument("--lidar-timestamps", action="store_true",
                         help="Publish Isaac Sim 6 per-point timestamps; requires a timestamp-aware lidar parser.")
     parser.add_argument(
@@ -622,11 +645,12 @@ def main():
         args = parse_cli_args()
         app = AgipixApp(
             namespace=args.namespace, vehicle_id=args.vehicle_id, physics_dt=args.physics_dt,
-            lidar_timestamps=args.lidar_timestamps, environment=args.environment, px4_dir=args.px4_dir,
+            lidar_timestamps=args.lidar_timestamps, lidar_profile=args.lidar_profile,
+            environment=args.environment, px4_dir=args.px4_dir,
             gui=not args.headless, chase_cam=args.chase_cam,
             splat_mode=args.splat_mode, splat_depth=args.splat_depth, splat_out=args.splat_out,
             save_splat=args.save_splat, leds=args.leds, livox_imu=args.livox_imu,
-            record_video=args.record_video, flow=args.flow,
+            record_video=args.record_video, video_view=args.video_view, flow=args.flow,
         )
         app.run()
     finally:

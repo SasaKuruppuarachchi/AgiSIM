@@ -24,9 +24,21 @@ PEGASUS_EXTENSION = AGISIM_ROOT / "extensions" / "pegasus.simulator"
 PEGASUS_PARAMS = PEGASUS_EXTENSION / "pegasus" / "simulator" / "params.py"
 PEGASUS_ASSETS = PEGASUS_EXTENSION / "pegasus" / "simulator" / "assets"
 ISAAC_ROS_ENV_SCRIPT = AGISIM_ROOT / "scripts" / "isaac_ros_env.sh"
-DEFAULT_ISAACSIM_PATH = Path("/home/sasa/isaacsim")
-DEFAULT_PX4_DIR = Path("/home/sasa/PX4-Autopilot")
-DEFAULT_ASSET_ROOT = Path("/home/sasa/isaac_sim_assets/Assets/Isaac/6.0")
+# Release AgiSIM is validated on; keep in step with scripts/isaacsim_release.sh.
+ISAACSIM_RELEASE_PATH = Path.home() / "isaacsim-6.3.0"
+DEFAULT_ISAACSIM_PATH = Path.home() / "isaacsim"
+DEFAULT_PX4_DIR = Path.home() / "PX4-Autopilot"
+
+
+def _asset_root() -> Path:
+    """Local asset pack: ISAACSIM_ASSET_ROOT, else the pack of this Isaac release, else the other one."""
+    if os.environ.get("ISAACSIM_ASSET_ROOT"):
+        return Path(os.environ["ISAACSIM_ASSET_ROOT"]).expanduser()
+    packs = [Path.home() / "isaac_sim_assets" / folder / "Isaac" / version
+             for version in (("6.3", "6.0") if _isaac_version(_isaac_paths()[0]) >= (6, 3) else ("6.0", "6.3"))
+             for folder in ("Assets", "assets")]
+    return next((pack for pack in packs if (pack / "Isaac").is_dir()), packs[0])
+
 
 PX4_DEFAULTS = {
     "PX4_UXRCE_DDS_NS": "",
@@ -140,6 +152,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--splat-out", type=Path,
                         help="New dataset directory; requires --save-splat "
                              "(default: ~/agipix_splat/<environment>_<timestamp>).")
+    parser.add_argument("--video-view", choices=("auto", "close"), default="auto",
+                        help="Chase view of --record-video: auto (by environment) or close behind the drone (fast flight).")
     parser.add_argument("--record-video", type=Path, metavar="DIR",
                         help="Record a 10 Hz chase view plus the four onboard cameras into a new DIR "
                              "(requires --splat-mode; compose with examples/agipix_video_compose.py).")
@@ -149,11 +163,14 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--environment", choices=tuple(environments), default="AKW_C",
                         help="Pegasus flat environment (default: AKW_C).")
     parser.add_argument("--px4-dir", type=Path, default=DEFAULT_PX4_DIR,
-                        help="PX4 source/build directory (default: /home/sasa/PX4-Autopilot).")
+                        help="PX4 source/build directory (default: ~/PX4-Autopilot).")
     parser.add_argument("--physics-dt", type=_positive_seconds, default=0.004,
                         help="Physics timestep in seconds (default: 0.004, 250 Hz).")
     parser.add_argument("--lidar-timestamps", action=argparse.BooleanOptionalAction, default=True,
                         help="Enable per-point lidar timestamps (default: enabled).")
+    parser.add_argument("--lidar-profile", choices=("Mid_360", "Mid_360_NR"),
+                        help="Mid_360_NR: the real sensor's non-repetitive scan, needs Isaac Sim 6.3 (default there); "
+                             "Mid_360: 40-line rotary approximation (default on older releases).")
     dry_run = parser.add_mutually_exclusive_group()
     dry_run.add_argument("--preflight", action="store_true",
                          help="Check local paths and print launch settings without starting Isaac Sim.")
@@ -163,8 +180,30 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def _isaac_paths() -> tuple[Path, Path]:
-    isaac_root = Path(os.environ.get("ISAACSIM_PATH", str(DEFAULT_ISAACSIM_PATH))).expanduser()
+    # AGISIM_ISAACSIM_PATH, else the validated release, else ISAACSIM_PATH (which other projects may point elsewhere).
+    release = ISAACSIM_RELEASE_PATH if (ISAACSIM_RELEASE_PATH / "python.sh").is_file() else None
+    isaac_root = Path(os.environ.get("AGISIM_ISAACSIM_PATH") or release or os.environ.get("ISAACSIM_PATH")
+                      or DEFAULT_ISAACSIM_PATH).expanduser()
     return isaac_root, isaac_root / "python.sh"
+
+
+def _isaac_ros_distro(isaac_root: Path) -> str:
+    """Bundled ROS 2 distribution: Humble where Isaac still ships it (<= 6.2), else Jazzy (6.3 dropped Humble).
+
+    The Agipix container stays on Humble; Jazzy reaches it over CycloneDDS.
+    """
+    requested = os.environ.get("ISAACSIM_ROS_DISTRO")
+    if requested:
+        return requested
+    return "humble" if (isaac_root / "exts/isaacsim.ros2.core/humble/lib").is_dir() else "jazzy"
+
+
+def _isaac_version(isaac_root: Path) -> tuple[int, ...]:
+    """(major, minor) of the install, () if unknown."""
+    try:
+        return tuple(int(part) for part in (isaac_root / "VERSION").read_text().split("-")[0].split(".")[:2])
+    except (OSError, ValueError):
+        return ()
 
 
 def _canonical_args(args: argparse.Namespace, passthrough: list[str]) -> list[str]:
@@ -188,6 +227,7 @@ def _canonical_args(args: argparse.Namespace, passthrough: list[str]) -> list[st
         argv.append("--no-chase-cam")
     if args.lidar_timestamps:
         argv.append("--lidar-timestamps")
+    argv.extend(["--lidar-profile", args.lidar_profile])
     if args.splat_mode:
         argv.append("--splat-mode")
         if args.save_splat:
@@ -197,12 +237,12 @@ def _canonical_args(args: argparse.Namespace, passthrough: list[str]) -> list[st
         if args.splat_out is not None:
             argv.extend(["--splat-out", str(args.splat_out.expanduser().resolve())])
         if args.record_video is not None:
-            argv.extend(["--record-video", str(args.record_video.expanduser().resolve())])
+            argv.extend(["--record-video", str(args.record_video.expanduser().resolve()), "--video-view", args.video_view])
     # Match the successful Flight 26 Isaac renderer/asset-root settings.
     argv.extend([
         "--/renderer/multiGpu/enabled=false",
         "--/renderer/multiGpu/autoEnable=false",
-        f"--/persistent/isaac/asset_root/default={DEFAULT_ASSET_ROOT}",
+        f"--/persistent/isaac/asset_root/default={_asset_root()}",
     ])
     argv.extend(passthrough)
     return argv
@@ -213,6 +253,8 @@ def _launch_plan(args: argparse.Namespace, passthrough: list[str]) -> tuple[list
     environment_asset = environments[args.environment]
     isaac_root, isaac_python = _isaac_paths()
     px4_dir = args.px4_dir.expanduser().resolve()
+    if args.lidar_profile is None:
+        args.lidar_profile = "Mid_360_NR" if _isaac_version(_isaac_paths()[0]) >= (6, 3) else "Mid_360"
     canonical_args = _canonical_args(args, passthrough)
     shell_script = (
         'source "$ISAAC_ROS_ENV_SCRIPT" && '
@@ -237,7 +279,7 @@ def _launch_plan(args: argparse.Namespace, passthrough: list[str]) -> tuple[list
         # Per-machine override keeps a desk sim off the drone's domain (5).
         "ROS_DOMAIN_ID": os.environ.get("AGIPIX_ROS_DOMAIN_ID", "5"),
         "ROS_LOCALHOST_ONLY": "0",
-        "ISAACSIM_ROS_DISTRO": "humble",
+        "ISAACSIM_ROS_DISTRO": _isaac_ros_distro(isaac_root),
         "ISAACSIM_ROS_RMW": "rmw_cyclonedds_cpp",
     })
     info: dict[str, object] = {
@@ -251,9 +293,11 @@ def _launch_plan(args: argparse.Namespace, passthrough: list[str]) -> tuple[list
         "chase_cam": not args.headless and args.chase_cam,
         "physics_dt": args.physics_dt,
         "lidar_timestamps": args.lidar_timestamps,
-        "ros_domain_id": 5,
+        "lidar_profile": args.lidar_profile,
+        "ros_domain_id": int(os.environ.get("AGIPIX_ROS_DOMAIN_ID", "5")),
         "flight_loop": "native C++ on the separate ROS 2 mission stack; no Python flight loop",
         "isaac_python": str(isaac_python),
+        "isaac_ros_distro": _isaac_ros_distro(isaac_root),
         "px4_dir": str(px4_dir),
         "canonical_script": str(CANONICAL_SCRIPT),
         "isaac_ros_env_script": str(ISAAC_ROS_ENV_SCRIPT),
@@ -282,9 +326,14 @@ def _preflight_errors(info: dict[str, object]) -> list[str]:
                       Path(str(info["px4_dir"])) / "build/px4_sitl_default/bin/px4")
     errors = [f"required path missing: {path}" for path in required_files if not path.exists()]
     isaac_root, _ = _isaac_paths()
-    rmw_library = isaac_root / "exts/isaacsim.ros2.core/humble/lib/librmw_cyclonedds_cpp.so"
+    rmw_library = (isaac_root / "exts/isaacsim.ros2.core" / _isaac_ros_distro(isaac_root)
+                   / "lib/librmw_cyclonedds_cpp.so")
     if not rmw_library.is_file():
         errors.append(f"Isaac-bundled ROS middleware library missing: {rmw_library}")
+    if info["lidar_profile"] == "Mid_360_NR":
+        version = _isaac_version(isaac_root)
+        if version and version < (6, 3):
+            errors.append(f"--lidar-profile Mid_360_NR needs Isaac Sim 6.3 or later, found {version[0]}.{version[1]}")
     if not PEGASUS_EXTENSION.is_dir():
         errors.append(f"Pegasus extension missing: {PEGASUS_EXTENSION}")
     if not str(info["namespace"]).strip():

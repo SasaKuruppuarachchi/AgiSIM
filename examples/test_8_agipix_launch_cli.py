@@ -47,6 +47,22 @@ class HospitalFlight25CliTest(unittest.TestCase):
         self.assertIn("no Python flight loop", plan["flight_loop"])
         self.assertNotIn("AGIPIX_ENVIRONMENT_LOADED", result.stdout)
 
+    def test_lidar_profile_follows_the_isaac_release(self) -> None:
+        import os
+        import tempfile
+        for version, default, explicit_ok in (("6.0.1-rc.7+x", "Mid_360", False), ("6.3.0-rc.22+x", "Mid_360_NR", True)):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as root:
+                Path(root, "VERSION").write_text(version)
+                env = dict(os.environ, AGISIM_ISAACSIM_PATH=root)
+                def plan(*arguments):
+                    result = subprocess.run([sys.executable, str(SCRIPT), "--preflight", *arguments], check=False,
+                                            capture_output=True, text=True, timeout=10, env=env)
+                    return json.loads(result.stdout)
+                self.assertEqual(plan()["lidar_profile"], default)
+                refused = any("Mid_360_NR needs" in error for error in plan("--lidar-profile", "Mid_360_NR")["errors"])
+                self.assertEqual(refused, not explicit_ok)
+                self.assertEqual(plan("--lidar-profile", "Mid_360")["lidar_profile"], "Mid_360")
+
     def test_explicit_px4_param_env_overrides_the_sim_default(self) -> None:
         import os
         env = dict(os.environ, PX4_PARAM_EKF2_HGT_REF="0")

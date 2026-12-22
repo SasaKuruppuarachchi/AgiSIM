@@ -33,29 +33,37 @@ isaac_run tests/isaacsim/performance/probe.py \
 
 Run from the repository root for these validation commands. The regression compares the tensor path against scalar wrapper calls for tilted initial attitude and unequal rotor forces, including accelerations, joint velocities and two play/stop cycles. The benchmark waits for PX4 readiness and warmup, records effective thread settings and tensor activation, and measures the full stationary workload. Flight and active ROS consumers must be validated separately. Historical `--tensor-fast` results used a private-handle prototype; that flag is unnecessary for the production implementation.
 
-## Match ROS versions across the host and container
+## ROS versions of Isaac Sim and the container
 
-The Agipix development container uses ROS 2 Humble. Source `scripts/isaac_ros_env.sh` before launching Isaac Sim's Python to use its bundled Humble libraries, even when the host runs Ubuntu 24.04. The host OS alone does not determine the ROS distribution used by the other DDS participants. The helper removes stale native ROS and bundled Jazzy/Humble library paths before adding the selected `isaacsim.ros2.core/<distro>/lib` directory. It preserves `ROS_DOMAIN_ID`.
+The Agipix container uses ROS 2 Humble. `scripts/isaac_ros_env.sh` selects the ROS 2 libraries bundled with Isaac Sim: Humble where Isaac Sim still ships it (up to 6.2), otherwise Jazzy. It removes stale ROS library paths, keeps `ROS_DOMAIN_ID` and uses CycloneDDS. `isaac_run` (`scripts/isaac_run.sh`) and `examples/8_agipix_launch.py` both source it.
 
-The host `isaac_run` function sources this helper and defaults to Humble/CycloneDDS, matching the Agipix container. Reload `~/.bashrc` in existing terminals. Explicit overrides are supported:
-
-```bash
-ISAACSIM_ROS_DISTRO=humble isaac_run 8_agipix.py
-ISAACSIM_ROS_DISTRO=jazzy isaac_run 8_agipix.py
-# Optional Fast DDS comparison, using the selected distro's bundled libraries:
-ISAACSIM_ROS_RMW=rmw_fastrtps_cpp isaac_run 8_agipix.py
-```
-
-For a shell without the `isaac_run` function, from the repository root:
+With Jazzy, 12 message types used by AgiSIM (point clouds with per-point time, images, IMU, odometry, TF, clock, ...) arrive field-identical in both directions. ROS's node-discovery record changed after Humble and is not exchanged; see `scripts/cyclonedds_isaac_jazzy.xml`.
 
 ```bash
-source scripts/isaac_ros_env.sh
-"${ISAACSIM_PATH:-$HOME/isaacsim}/python.sh" examples/8_agipix.py
+ISAACSIM_ROS_DISTRO=jazzy isaac_run 8_agipix.py                # force a distribution
+ISAACSIM_ROS_RMW=rmw_fastrtps_cpp isaac_run 8_agipix.py        # Fast DDS, for comparison only
 ```
 
-Matching distributions addresses the observed DDS discovery/deserialization errors. It does not establish a fix for the separate intermittent native RTX lidar crash. See the crash investigation artifacts under `tests/isaacsim/crash_2026-09-26/` for the limits of validation.
+## Mid-360 lidar profiles
 
-## Mid-360 firing cadence
+`--lidar-profile` selects the scan of the simulated Livox Mid-360:
+
+| | `Mid_360_NR` (default on Isaac Sim 6.3) | `Mid_360` (default on older releases) |
+|---|---|---|
+| Scan pattern | the real sensor's two-motor pattern, fitted to our recordings (0.02° median, 0.09° p95) | 40 fixed lines with 0.5° random jitter |
+| Laser shots per second | 200,000, as the real sensor | 310,400 |
+| Points per 0.1 s scan, on the ground in AKW_C | 14,400 | 22,000 |
+| Range noise at 4 / 10 / 20 / 30 m | 3.7 / 7.4 / 13 / 18 mm (our sensor: 4 / 7 / 13 / 20 mm) | about 5 mm |
+| Pattern repeats after | 6 s | - |
+
+- The scan model is `mid360_scan.py` + `mid360_scan.json`; `mid360_profile.py` writes it to the USD stage. Both are in
+  `extensions/pegasus.simulator/pegasus/simulator/logic/graphical_sensors/`.
+- Point times are correct while the drone moves: 0.3 to 3.5 mm error up to 4 m/s and 6 rad/s. This needs motion BVH, which is
+  off in `HV22_FOREST` and `DEAD_WOOD`: do not judge odometry accuracy there.
+- Not simulated: dark or distant surfaces always return a point (RTX has no range-dependent reflectivity limit), and nothing
+  closer than 0.4 m is returned (the real sensor starts at 0.1 m).
+
+## Firing cadence of the old `Mid_360` profile
 
 The bundled rotary approximation uses `patternFiringRateHz=7760` and
 `scanRateBaseHz=10`, giving 776 firing ticks per scan. NVIDIA recommends a firing

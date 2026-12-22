@@ -44,6 +44,11 @@ def add_camera_hardware(stage, body_path):
     parts = [(f"Mount_{m.name}", HARDWARE_PARTS / f"cam_mount_{m.name}_bodyframe.stl", (0.035, 0.035, 0.04))
              for m in MOUNTS]
     parts.append(("OV9782W_x4", HARDWARE_PARTS / "ov9782w_x4_bodyframe.stl", (0.10, 0.11, 0.12)))
+    missing = [stl.name for _, stl, _ in parts if not stl.is_file()]
+    if missing:
+        # assets/cad is not in the repository; the cameras work the same without the visual parts.
+        print(f"[agipix_splat] camera hardware not drawn, missing in {HARDWARE_PARTS}: {', '.join(missing)}", flush=True)
+        return []
     root = body_path + "/CameraHardware"
     UsdGeom.Xform.Define(stage, root)
     paths = []
@@ -118,7 +123,6 @@ class SplatRecorder(rep.Writer):
     """
 
     _video = None
-    _video_product = None
 
     def __init__(self, sensors, node, environment, output_dir=None, depth=False, save=False, video=None):
         if not save and (depth or output_dir is not None):
@@ -144,17 +148,14 @@ class SplatRecorder(rep.Writer):
 
             self._dataset = SplatDataset(output_dir or default_output_directory(environment), environment, depth)
         self._by_product = {sensor.render_product.path.rsplit("/", 1)[-1]: sensor.mount for sensor in sensors}
-        # Optional chase-view video (agipix_video.VideoRecorder): one extra RGB product on the
-        # same 10 Hz tick, delivered in the same write() as the four cameras.
+        # Optional flight video (agipix_video.VideoRecorder): gets a copy of every batch; it renders its own chase view.
         self._video = video
-        self._video_product = video.render_product.path.rsplit("/", 1)[-1] if video is not None else None
         # Range -> optical-axis Z for the .npy depth product. Pixel centres use +0.5.
         if depth:
             y, x = np.mgrid[:HEIGHT, :WIDTH]
             self._depth_cosine = np.cos(np.hypot(x + 0.5 - CX, y + 0.5 - CY) / FOCAL_PX).astype(np.float32)
         try:
-            self.attach([sensor.render_product for sensor in sensors]
-                        + ([video.render_product] if video is not None else []))
+            self.attach([sensor.render_product for sensor in sensors])
         except Exception:
             if self._dataset is not None:
                 self._dataset.close()
@@ -193,11 +194,7 @@ class SplatRecorder(rep.Writer):
             raise RuntimeError("Timeline restarted during splat capture; start a new recording directory")
 
         images, depths, bodies = {}, {}, []
-        video_frame = None
         for product, values in data["renderProducts"].items():
-            if product == self._video_product:
-                video_frame = np.asarray(values["rgb"]["data"])
-                continue
             mount = self._by_product[product]
             # Pack once in native code. A strided RGBA slice makes both dataset
             # copying and panorama resizing repack every pixel much more slowly.
@@ -218,8 +215,8 @@ class SplatRecorder(rep.Writer):
             self._dataset.submit(stamp, reference, bodies[0], images, depths if self._depth else None)
         panorama = self._panorama.stitch(images)
         self._preview_node.publish_splat_preview(panorama, stamp)
-        if self._video is not None and video_frame is not None and video_frame.size:
-            self._video.submit(stamp, video_frame, images, panorama)
+        if self._video is not None:
+            self._video.submit(stamp, images, panorama)
         self._last_stamp = stamp
 
     def poll(self):

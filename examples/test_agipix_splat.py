@@ -40,6 +40,8 @@ class SplatGeometryTest(unittest.TestCase):
 
     def test_landing_gear_mounts_match_cad_poses_and_share_setting_h_rotations(self):
         poses = Path(__file__).resolve().parents[1] / "assets/cad/camera_mounts/landing_gear_mounts/data/poses_LG_p10.json"
+        if not poses.is_file():
+            self.skipTest("assets/cad is not in the repository")
         cad = json.loads(poses.read_text())
         self.assertEqual(MOUNTS, LANDING_GEAR_MOUNTS)  # default set
         for mount, setting_h in zip(LANDING_GEAR_MOUNTS, SETTING_H_MOUNTS):

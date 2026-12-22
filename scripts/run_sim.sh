@@ -16,8 +16,8 @@ tmux split-window -h -t 1
 
 # run
 sleep 1
-tmux send-keys -t 3 "cd ~/AgiSIM/examples" C-m
-tmux send-keys -t 3 "isaac_run 8_agipix.py" 
+tmux send-keys -t 3 "cd $(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)" C-m
+tmux send-keys -t 3 "python3 examples/8_agipix_launch.py --gui"  # press ENTER in this pane to start
 
 tmux send-keys -t 2 "cd && ./QGroundControl-x86_64.AppImage" C-m
 

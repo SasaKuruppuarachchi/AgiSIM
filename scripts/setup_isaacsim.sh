@@ -12,7 +12,8 @@ C_RED="\033[0;31m"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AGISIM_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-DEFAULT_ISAACSIM_PATH="${HOME}/isaacsim"
+source "${SCRIPT_DIR}/isaacsim_release.sh"
+DEFAULT_ISAACSIM_PATH="$(agisim_isaacsim_path)"
 
 # ---------------------------------------------------------
 # Usage / Help
@@ -22,21 +23,17 @@ show_help() {
     echo ""
     echo "Options:"
     echo "  -p, --path PATH    Path to Isaac Sim installation (default: ${DEFAULT_ISAACSIM_PATH})"
-    echo "  --skip-assets     Reuse an existing ISAACSIM_ASSET_ROOT without asset setup/download"
-    echo "  --skip-alias      Leave the shell launcher configuration unchanged"
     echo "  -h, --help         Show this help message"
     echo ""
     echo "Environment Variables:"
-    echo "  ISAACSIM_PATH      Path to Isaac Sim installation"
-    echo "  ISAACSIM_ASSET_ROOT  Local asset root (default: ~/isaac_sim_assets/Assets/Isaac/6.0)"
+    echo "  AGISIM_ISAACSIM_PATH  Isaac Sim used by AgiSIM (see scripts/isaacsim_release.sh)"
+    echo "  ISAACSIM_ASSET_ROOT   Local asset root (default: newest pack in ~/isaac_sim_assets)"
 }
 
 # ---------------------------------------------------------
 # Parse Arguments
 # ---------------------------------------------------------
 INPUT_PATH=""
-SKIP_ASSET_SETUP=false
-SKIP_ALIAS_SETUP=false
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -h|--help)
@@ -47,14 +44,7 @@ while [[ $# -gt 0 ]]; do
             INPUT_PATH="$2"
             shift 2
             ;;
-        --skip-assets)
-            SKIP_ASSET_SETUP=true
-            shift
-            ;;
-        --skip-alias)
-            SKIP_ALIAS_SETUP=true
-            shift
-            ;;
+        --skip-assets|--skip-alias) shift ;;  # accepted for older callers; both are the default now
         *)
             if [ -z "$INPUT_PATH" ]; then
                 INPUT_PATH="$1"
@@ -71,13 +61,7 @@ done
 # ---------------------------------------------------------
 # Step 0: Resolve Isaac Sim Installation Path
 # ---------------------------------------------------------
-if [ -n "$INPUT_PATH" ]; then
-    ISAACSIM_PATH="$INPUT_PATH"
-elif [ -z "${ISAACSIM_PATH:-}" ]; then
-    echo -e "${C_YELLOW}[!] ISAACSIM_PATH is not specified.${C_RESET}"
-    read -rp "$(echo -e "${C_CYAN}Enter Isaac Sim installation path [default: ${DEFAULT_ISAACSIM_PATH}]: ${C_RESET}")" USER_INPUT
-    ISAACSIM_PATH="${USER_INPUT:-$DEFAULT_ISAACSIM_PATH}"
-fi
+ISAACSIM_PATH="${INPUT_PATH:-$DEFAULT_ISAACSIM_PATH}"
 
 # Expand tilde if present
 ISAACSIM_PATH="${ISAACSIM_PATH/#\~/$HOME}"
@@ -89,39 +73,36 @@ echo -e "${C_BOLD}${C_GREEN}=============================================${C_RES
 echo -e "${C_BOLD}Isaac Sim Path :${C_RESET} ${ISAACSIM_PATH}"
 echo -e "${C_BOLD}AgiSIM Root    :${C_RESET} ${AGISIM_DIR}\n"
 
-# Resolve the asset root in this process: exports in the child setup script
-# cannot update our environment. Pass the same root to both setup steps.
-if [ -z "${ISAACSIM_ASSET_ROOT:-}" ]; then
-    ISAACSIM_ASSET_ROOT="${HOME}/isaac_sim_assets/Assets/Isaac/6.0"
-    if [ ! -d "$ISAACSIM_ASSET_ROOT" ] && [ -d "${HOME}/isaac_sim_assets/assets/Isaac/6.0" ]; then
-        ISAACSIM_ASSET_ROOT="${HOME}/isaac_sim_assets/assets/Isaac/6.0"
-    fi
-fi
-ISAACSIM_ASSET_ROOT="${ISAACSIM_ASSET_ROOT/#\~/$HOME}"
-if [[ "$ISAACSIM_ASSET_ROOT" != /* ]]; then
-    echo -e "${C_RED}[ERROR] ISAACSIM_ASSET_ROOT must be an absolute local directory.${C_RESET}"
+[ -x "${ISAACSIM_PATH}/python.sh" ] || { echo -e "${C_RED}[ERROR] No Isaac Sim at ${ISAACSIM_PATH}. Run scripts/install_isaacsim.sh.${C_RESET}"; exit 1; }
+
+# ---------------------------------------------------------
+# Step 1: Point Isaac Sim at the local asset pack
+# ---------------------------------------------------------
+echo -e "${C_CYAN}${C_BOLD}[Step 1/4] Local asset pack...${C_RESET}"
+ISAACSIM_ASSET_ROOT="$(agisim_asset_root "$ISAACSIM_PATH")"; export ISAACSIM_ASSET_ROOT
+if [[ "$ISAACSIM_ASSET_ROOT" != /* || ! -d "${ISAACSIM_ASSET_ROOT}/Isaac" ]]; then
+    echo -e "${C_RED}[ERROR] Asset pack not found: ${ISAACSIM_ASSET_ROOT}. Run scripts/get_isaac_assets.sh.${C_RESET}"
     exit 1
 fi
-export ISAACSIM_ASSET_ROOT
-
-# ---------------------------------------------------------
-# Step 1: Run get_isaac_assets.sh interactively
-# ---------------------------------------------------------
-GET_ASSETS_SCRIPT="${SCRIPT_DIR}/get_isaac_assets.sh"
-
-echo -e "${C_CYAN}${C_BOLD}[Step 1/4] Running Isaac Sim assets setup...${C_RESET}"
-if [ "$SKIP_ASSET_SETUP" = true ]; then
-    if [ ! -d "$ISAACSIM_ASSET_ROOT" ]; then
-        echo -e "${C_RED}[ERROR] Existing asset root not found: ${ISAACSIM_ASSET_ROOT}${C_RESET}"
-        exit 1
-    fi
-    echo -e "${C_GREEN}[SKIP] Reusing existing asset root:${C_RESET} ${ISAACSIM_ASSET_ROOT}"
-elif [ -f "$GET_ASSETS_SCRIPT" ]; then
-    chmod +x "$GET_ASSETS_SCRIPT"
-    bash "$GET_ASSETS_SCRIPT"
+KIT_FILE="${ISAACSIM_PATH}/apps/isaacsim.exp.base.kit"
+CURRENT_ROOT="$(sed -n 's/^persistent\.isaac\.asset_root\.default = "\(.*\)"$/\1/p' "$KIT_FILE" | tail -n1)"
+if [ "$CURRENT_ROOT" = "$ISAACSIM_ASSET_ROOT" ]; then
+    echo -e "${C_GREEN}[SKIP] Asset root already set:${C_RESET} ${CURRENT_ROOT}"
+elif [ -n "$CURRENT_ROOT" ]; then
+    sed -i "s|\"${CURRENT_ROOT}|\"${ISAACSIM_ASSET_ROOT}|g" "$KIT_FILE"
+    echo -e "${C_GREEN}[OK] Asset root changed:${C_RESET} ${CURRENT_ROOT} -> ${ISAACSIM_ASSET_ROOT}"
 else
-    echo -e "${C_RED}[ERROR] ${GET_ASSETS_SCRIPT} not found! Skipping asset setup.${C_RESET}"
-    exit 1
+    [ -f "${KIT_FILE}.bak" ] || cp "$KIT_FILE" "${KIT_FILE}.bak"
+    {
+        printf '\n# Isaac Sim local asset pack (AgiSIM scripts/setup_isaacsim.sh)\n[settings]\n'
+        printf 'persistent.isaac.asset_root.default = "%s"\n' "$ISAACSIM_ASSET_ROOT"
+        printf 'exts."isaacsim.gui.content_browser".folders = [\n'
+        for folder in Robots Robots_Multiphysics People IsaacLab Props Environments Materials Samples Sensors; do
+            printf '    "%s/Isaac/%s",\n' "$ISAACSIM_ASSET_ROOT" "$folder"
+        done
+        printf ']\n'
+    } >> "$KIT_FILE"
+    echo -e "${C_GREEN}[OK] Asset root:${C_RESET} ${ISAACSIM_ASSET_ROOT}"
 fi
 
 # ---------------------------------------------------------
@@ -142,9 +123,9 @@ mkdir -p "$DEST_DIR"
 if [ -f "$DEST_MID360" ] && cmp -s "$SRC_MID360" "$DEST_MID360"; then
     echo -e "${C_GREEN}[SKIP] Mid_360.usda already matches:${C_RESET} ${DEST_MID360}"
 else
-    cp -v "$SRC_MID360" "$DEST_MID360"
+    cp "$SRC_MID360" "$DEST_MID360"
+    echo -e "${C_GREEN}[OK] Copied Mid_360.usda to:${C_RESET} ${DEST_MID360}"
 fi
-echo -e "${C_GREEN}[OK] Successfully copied Mid_360.usda to:${C_RESET} ${DEST_MID360}"
 
 # ---------------------------------------------------------
 # Step 3: Register Mid_360.usda in RTX LiDAR configs
@@ -232,41 +213,14 @@ if [ "$CONFIG_FOUND" = false ]; then
 fi
 
 # ---------------------------------------------------------
-# Step 4: Configure 'agisim' alias in ~/.bashrc
+# Step 4: Install the Pegasus extension into Isaac Sim's Python
 # ---------------------------------------------------------
-echo -e "\n${C_CYAN}${C_BOLD}[Step 4/4] Configuring 'agisim' alias in ~/.bashrc...${C_RESET}"
+echo -e "\n${C_CYAN}${C_BOLD}[Step 4/4] Installing the Pegasus extension...${C_RESET}"
+env -u PYTHONPATH -u LD_LIBRARY_PATH "${ISAACSIM_PATH}/python.sh" -m pip install --quiet --disable-pip-version-check \
+    --editable "${AGISIM_DIR}/extensions/pegasus.simulator"
 
-if [ "$SKIP_ALIAS_SETUP" = true ]; then
-    echo -e "${C_GREEN}[SKIP] Shell launcher configuration retained.${C_RESET}"
-    echo -e "\n${C_BOLD}${C_GREEN}✔ Isaac Sim runtime customization completed successfully.${C_RESET}"
-    exit 0
+echo -e "\n${C_BOLD}${C_GREEN}✔ AgiSIM is set up in ${ISAACSIM_PATH} ($(cat "${ISAACSIM_PATH}/VERSION")).${C_RESET}"
+if ! grep -qs "AgiSIM/scripts/isaac_run.sh\|${SCRIPT_DIR}/isaac_run.sh" "${HOME}/.bashrc"; then
+    echo "Add this line to ~/.bashrc for the isaac_run and agisim commands:"
+    echo "  source ${SCRIPT_DIR}/isaac_run.sh"
 fi
-
-RUN_SIM_SCRIPT="${SCRIPT_DIR}/run_sim.sh"
-if [ -f "$RUN_SIM_SCRIPT" ]; then
-    chmod +x "$RUN_SIM_SCRIPT"
-fi
-
-BASHRC_FILE="${HOME}/.bashrc"
-ALIAS_LINE="alias agisim=\"${RUN_SIM_SCRIPT}\""
-
-if [ -f "$BASHRC_FILE" ] && grep -q "alias agisim=" "$BASHRC_FILE"; then
-    CURRENT_ALIAS=$(grep "alias agisim=" "$BASHRC_FILE" | tail -n1)
-    echo -e "${C_YELLOW}[!] 'agisim' alias is already defined in ${BASHRC_FILE}:${C_RESET}"
-    echo -e "    ${C_BOLD}${CURRENT_ALIAS}${C_RESET}"
-    sed -i "s|alias agisim=.*|${ALIAS_LINE}|" "$BASHRC_FILE"
-    echo -e "${C_GREEN}[OK] Updated alias in ${BASHRC_FILE} to: ${ALIAS_LINE}${C_RESET}"
-else
-    echo "" >> "$BASHRC_FILE"
-    echo "# AgiSIM launcher alias" >> "$BASHRC_FILE"
-    echo "${ALIAS_LINE}" >> "$BASHRC_FILE"
-    echo -e "${C_GREEN}[OK] Added alias to ${BASHRC_FILE}: ${ALIAS_LINE}${C_RESET}"
-fi
-
-# ---------------------------------------------------------
-# Future Customization Steps (Placeholder)
-# ---------------------------------------------------------
-# Add remaining customization steps below as needed
-
-echo -e "\n${C_BOLD}${C_GREEN}✔ Isaac Sim setup completed successfully.${C_RESET}"
-
