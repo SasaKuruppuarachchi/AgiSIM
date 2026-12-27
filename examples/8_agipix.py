@@ -92,7 +92,7 @@ class AgipixApp:
                  lidar_timestamps=False, environment="AKW_C", px4_dir=None,
                  gui=False, chase_cam=True, splat_mode=False, splat_depth=False, splat_out=None,
                  save_splat=False, leds=False, livox_imu=False, record_video=None, flow=False,
-                 lidar_profile="Mid_360", video_view="auto"):
+                 lidar_profile="Mid_360", video_view="auto", wind=None):
         if not math.isfinite(physics_dt) or physics_dt <= 0:
             raise ValueError("physics_dt must be a finite, positive number of seconds")
         self.namespace = namespace
@@ -115,6 +115,11 @@ class AgipixApp:
         if record_video is not None and not splat_mode:
             raise ValueError("record_video requires splat_mode")
         self._video = None
+        self._wind = None
+        if wind is not None:
+            from agipix_wind import load
+
+            self._wind = load(wind)
 
         self.timeline = omni.timeline.get_timeline_interface()
         self.assets_root_path = nucleus.get_assets_root_path()
@@ -230,6 +235,8 @@ class AgipixApp:
 
     def _build_vehicle_config(self):
         config_multirotor = MultirotorConfig()
+        if self._wind is not None:
+            config_multirotor.drag = self._wind
 
         mavlink_config = PX4MavlinkBackendConfig(
             {
@@ -315,6 +322,9 @@ class AgipixApp:
             Rotation.from_euler("XYZ", [0.0, 0.0, 0.0], degrees=True).as_quat(),
             config=config_multirotor,
         )
+
+        if self._wind is not None:
+            self.drone._position_buffer[0] = self._wind.cp  # drag acts at the centre of pressure
 
         self._resolve_vehicle_material_assets()
         # Real landing-gear height (agipix_feet.py): the body origin rests 0.0914 m above the floor.
@@ -542,6 +552,8 @@ class AgipixApp:
                 cleanup_errors.append(error)
             # Timeline callbacks may fail or be deferred. Explicitly close every
             # owned backend independently before releasing vehicle physics views.
+            if self._wind is not None:
+                self._wind.close()
             for backend in self._owned_backends:
                 try:
                     backend.stop()
@@ -607,6 +619,9 @@ def parse_cli_args():
                              "(requires --splat-mode; compose with agipix_video_compose.py).")
     parser.add_argument("--environment", choices=tuple(FLAT_ENVIRONMENTS), default="AKW_C",
                         help="Installed environment to load (default: AKW_C).")
+    parser.add_argument("--wind", type=Path, metavar="FILE",
+                        help="Wind force field: JSON with mean wind, gusts, events and zones "
+                             "(examples/agipix_wind.py; default: still air).")
     parser.add_argument("--px4-dir", help="PX4 source/build directory (defaults to Pegasus configuration).")
     parser.add_argument("--lidar-profile", choices=("Mid_360", "Mid_360_NR"), default="Mid_360",
                         help="Mid_360: 40-line rotary approximation; Mid_360_NR: measured non-repetitive scan (Isaac Sim 6.3).")
@@ -650,7 +665,7 @@ def main():
             gui=not args.headless, chase_cam=args.chase_cam,
             splat_mode=args.splat_mode, splat_depth=args.splat_depth, splat_out=args.splat_out,
             save_splat=args.save_splat, leds=args.leds, livox_imu=args.livox_imu,
-            record_video=args.record_video, video_view=args.video_view, flow=args.flow,
+            record_video=args.record_video, video_view=args.video_view, flow=args.flow, wind=args.wind,
         )
         app.run()
     finally:

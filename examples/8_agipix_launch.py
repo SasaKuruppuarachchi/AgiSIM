@@ -162,6 +162,9 @@ def _build_parser() -> argparse.ArgumentParser:
                         help="Vehicle ID appended to namespace (default: 0).")
     parser.add_argument("--environment", choices=tuple(environments), default="AKW_C",
                         help="Pegasus flat environment (default: AKW_C).")
+    parser.add_argument("--wind", type=Path, metavar="FILE",
+                        help="Wind force field: JSON with mean wind, gusts, events and zones "
+                             "(examples/agipix_wind.py; default: still air).")
     parser.add_argument("--px4-dir", type=Path, default=DEFAULT_PX4_DIR,
                         help="PX4 source/build directory (default: ~/PX4-Autopilot).")
     parser.add_argument("--physics-dt", type=_positive_seconds, default=0.004,
@@ -223,6 +226,8 @@ def _canonical_args(args: argparse.Namespace, passthrough: list[str]) -> list[st
         argv.append("--livox-imu")
     if args.flow:
         argv.append("--flow")
+    if args.wind is not None:
+        argv.extend(["--wind", str(args.wind.expanduser().resolve())])
     if not args.chase_cam:
         argv.append("--no-chase-cam")
     if args.lidar_timestamps:
@@ -312,6 +317,8 @@ def _launch_plan(args: argparse.Namespace, passthrough: list[str]) -> tuple[list
         info["livox_imu"] = True
     if args.flow:
         info["flow"] = True
+    if args.wind is not None:
+        info["wind"] = str(args.wind.expanduser().resolve())
     if args.splat_mode:
         info.update(splat_mode=True, save_splat=args.save_splat, splat_depth=args.splat_depth,
                     splat_out=(str(args.splat_out.expanduser().resolve()) if args.splat_out is not None
@@ -328,6 +335,8 @@ def _preflight_errors(info: dict[str, object]) -> list[str]:
     isaac_root, _ = _isaac_paths()
     rmw_library = (isaac_root / "exts/isaacsim.ros2.core" / _isaac_ros_distro(isaac_root)
                    / "lib/librmw_cyclonedds_cpp.so")
+    if info.get("wind") and not Path(str(info["wind"])).is_file():
+        errors.append(f"wind file missing: {info['wind']}")
     if not rmw_library.is_file():
         errors.append(f"Isaac-bundled ROS middleware library missing: {rmw_library}")
     if info["lidar_profile"] == "Mid_360_NR":

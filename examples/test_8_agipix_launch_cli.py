@@ -26,7 +26,7 @@ class HospitalFlight25CliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         for option in ("--headless", "--gui", "--namespace", "--id", "--environment",
                        "--px4-dir", "--physics-dt", "--preflight", "--print-command",
-                       "--chase-cam", "--no-chase-cam", "--splat-mode", "--save-splat", "--splat-depth", "--splat-out", "--leds", "--livox-imu", "--flow"):
+                       "--chase-cam", "--no-chase-cam", "--splat-mode", "--save-splat", "--splat-depth", "--splat-out", "--leds", "--livox-imu", "--flow", "--wind"):
             self.assertIn(option, result.stdout)
         self.assertNotIn("AGIPIX_ENVIRONMENT_LOADED", result.stdout)
 
@@ -178,6 +178,18 @@ class HospitalFlight25CliTest(unittest.TestCase):
                 enabled = "--flow" in flags
                 self.assertEqual(plan.get("flow", False), enabled)
                 self.assertEqual("--flow" in command, enabled)
+
+    def test_wind_default_off_and_reaches_canonical_script_as_absolute_path(self) -> None:
+        for flags in ((), ("--wind", "some_wind.json")):
+            with self.subTest(flags=flags):
+                result = self.run_cli(*flags, "--print-command")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                plan_text, command_text = result.stdout.split("\nLaunch command (cleaned environment):\n")
+                command = shlex.split(command_text.splitlines()[0])
+                self.assertEqual("wind" in json.loads(plan_text), bool(flags))
+                self.assertEqual("--wind" in command, bool(flags))
+                if flags:
+                    self.assertTrue(command[command.index("--wind") + 1].startswith("/"))
 
     def test_leds_default_off_and_reach_canonical_script_when_enabled(self) -> None:
         for flags in ((), ("--leds",), ("--gui", "--leds"), ("--splat-mode", "--leds")):
