@@ -92,7 +92,8 @@ class AgipixApp:
                  lidar_timestamps=False, environment="AKW_C", px4_dir=None,
                  gui=False, chase_cam=True, splat_mode=False, splat_depth=False, splat_out=None,
                  save_splat=False, leds=False, livox_imu=False, record_video=None, flow=False,
-                 lidar_profile="Mid_360", video_view="auto", wind=None):
+                 lidar_profile="Mid_360", video_view="auto", wind=None,
+                 ground_effect=None):
         if not math.isfinite(physics_dt) or physics_dt <= 0:
             raise ValueError("physics_dt must be a finite, positive number of seconds")
         self.namespace = namespace
@@ -120,6 +121,11 @@ class AgipixApp:
             from agipix_wind import load
 
             self._wind = load(wind)
+        self._ground_effect = None
+        if ground_effect is not None:
+            from agipix_ground_effect import load as load_ground_effect
+
+            self._ground_effect = load_ground_effect(ground_effect or None)
 
         self.timeline = omni.timeline.get_timeline_interface()
         self.assets_root_path = nucleus.get_assets_root_path()
@@ -237,6 +243,10 @@ class AgipixApp:
         config_multirotor = MultirotorConfig()
         if self._wind is not None:
             config_multirotor.drag = self._wind
+        if self._ground_effect is not None:
+            from agipix_ground_effect import attach
+
+            attach(config_multirotor, self._ground_effect)
 
         mavlink_config = PX4MavlinkBackendConfig(
             {
@@ -325,6 +335,8 @@ class AgipixApp:
 
         if self._wind is not None:
             self.drone._position_buffer[0] = self._wind.cp  # drag acts at the centre of pressure
+        if self._ground_effect is not None:
+            self._ground_effect.raycast = self._scene_raycast()
 
         self._resolve_vehicle_material_assets()
         # Real landing-gear height (agipix_feet.py): the body origin rests 0.0914 m above the floor.
@@ -388,12 +400,9 @@ class AgipixApp:
         self._livox_imu = LivoxImuEmulator(self.node.publish_livox_imu, self.lidar_ori, position, settings)
         carb.log_info("Livox IMU emulation at body " + str(position.round(4).tolist()))
 
-    def create_flow_sensor(self):
-        """Emulated ARK Flow MR (agipix_flow.py): PAA3905 flow + AFBR-S50 ToF from the vehicle state and
-        PhysX ray casts that skip the vehicle's own colliders, sent to PX4 on the HIL link as
-        HIL_OPTICAL_FLOW / DISTANCE_SENSOR. AGIPIX_FLOW_LOG=<prefix> writes GT/sensor CSVs."""
+    def _scene_raycast(self, on_fallback=None):
+        """raycast(origin, direction, max_distance) -> distance to the scene in m or None; skips the own colliders."""
         from omni.physx import get_physx_scene_query_interface
-        from agipix_flow import FlowRangeEmulator, settings_from_env
 
         query = get_physx_scene_query_interface()
         own = self.drone.prim_path + "/"
@@ -407,8 +416,8 @@ class AgipixApp:
             if not (hit.get("rigidBody", "").startswith(own) or hit.get("collision", "").startswith(own)):
                 return hit["distance"]
             # The closest hit is this vehicle: walk all hits (slower, Python callback per hit).
-            counts = self._flow.counts
-            counts["ray_fallback"] = counts.get("ray_fallback", 0) + 1
+            if on_fallback is not None:
+                on_fallback()
             best = [None]
 
             def report(h):
@@ -420,6 +429,19 @@ class AgipixApp:
             query.raycast_all(origin, direction, float(max_distance), report, False)
             return best[0]
 
+        return raycast
+
+    def create_flow_sensor(self):
+        """Emulated ARK Flow MR (agipix_flow.py): PAA3905 flow + AFBR-S50 ToF from the vehicle state and
+        PhysX ray casts that skip the vehicle's own colliders, sent to PX4 on the HIL link as
+        HIL_OPTICAL_FLOW / DISTANCE_SENSOR. AGIPIX_FLOW_LOG=<prefix> writes GT/sensor CSVs."""
+        from agipix_flow import FlowRangeEmulator, settings_from_env
+
+        def count_fallback():
+            counts = self._flow.counts
+            counts["ray_fallback"] = counts.get("ray_fallback", 0) + 1
+
+        raycast = self._scene_raycast(count_fallback)
         backend = self._px4_backend
 
         def send_flow(m):
@@ -554,6 +576,8 @@ class AgipixApp:
             # owned backend independently before releasing vehicle physics views.
             if self._wind is not None:
                 self._wind.close()
+            if self._ground_effect is not None:
+                self._ground_effect.close()
             for backend in self._owned_backends:
                 try:
                     backend.stop()
@@ -622,6 +646,9 @@ def parse_cli_args():
     parser.add_argument("--wind", type=Path, metavar="FILE",
                         help="Wind force field: JSON with mean wind, gusts, events and zones "
                              "(examples/agipix_wind.py; default: still air).")
+    parser.add_argument("--ground-effect", nargs="?", const="", metavar="FILE",
+                        help="Extra rotor thrust close to surfaces; optional JSON with settings "
+                             "(examples/agipix_ground_effect.py; default: off).")
     parser.add_argument("--px4-dir", help="PX4 source/build directory (defaults to Pegasus configuration).")
     parser.add_argument("--lidar-profile", choices=("Mid_360", "Mid_360_NR"), default="Mid_360",
                         help="Mid_360: 40-line rotary approximation; Mid_360_NR: measured non-repetitive scan (Isaac Sim 6.3).")
@@ -666,6 +693,7 @@ def main():
             splat_mode=args.splat_mode, splat_depth=args.splat_depth, splat_out=args.splat_out,
             save_splat=args.save_splat, leds=args.leds, livox_imu=args.livox_imu,
             record_video=args.record_video, video_view=args.video_view, flow=args.flow, wind=args.wind,
+            ground_effect=args.ground_effect,
         )
         app.run()
     finally:

@@ -165,6 +165,9 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--wind", type=Path, metavar="FILE",
                         help="Wind force field: JSON with mean wind, gusts, events and zones "
                              "(examples/agipix_wind.py; default: still air).")
+    parser.add_argument("--ground-effect", nargs="?", const="", metavar="FILE",
+                        help="Extra rotor thrust close to surfaces; optional JSON with settings "
+                             "(examples/agipix_ground_effect.py; default: off).")
     parser.add_argument("--px4-dir", type=Path, default=DEFAULT_PX4_DIR,
                         help="PX4 source/build directory (default: ~/PX4-Autopilot).")
     parser.add_argument("--physics-dt", type=_positive_seconds, default=0.004,
@@ -228,6 +231,10 @@ def _canonical_args(args: argparse.Namespace, passthrough: list[str]) -> list[st
         argv.append("--flow")
     if args.wind is not None:
         argv.extend(["--wind", str(args.wind.expanduser().resolve())])
+    if args.ground_effect is not None:
+        argv.append("--ground-effect")
+        if args.ground_effect:
+            argv.append(str(Path(args.ground_effect).expanduser().resolve()))
     if not args.chase_cam:
         argv.append("--no-chase-cam")
     if args.lidar_timestamps:
@@ -319,6 +326,8 @@ def _launch_plan(args: argparse.Namespace, passthrough: list[str]) -> tuple[list
         info["flow"] = True
     if args.wind is not None:
         info["wind"] = str(args.wind.expanduser().resolve())
+    if args.ground_effect is not None:
+        info["ground_effect"] = str(Path(args.ground_effect).expanduser().resolve()) if args.ground_effect else "default"
     if args.splat_mode:
         info.update(splat_mode=True, save_splat=args.save_splat, splat_depth=args.splat_depth,
                     splat_out=(str(args.splat_out.expanduser().resolve()) if args.splat_out is not None
@@ -337,6 +346,8 @@ def _preflight_errors(info: dict[str, object]) -> list[str]:
                    / "lib/librmw_cyclonedds_cpp.so")
     if info.get("wind") and not Path(str(info["wind"])).is_file():
         errors.append(f"wind file missing: {info['wind']}")
+    if info.get("ground_effect", "default") != "default" and not Path(str(info["ground_effect"])).is_file():
+        errors.append(f"ground effect file missing: {info['ground_effect']}")
     if not rmw_library.is_file():
         errors.append(f"Isaac-bundled ROS middleware library missing: {rmw_library}")
     if info["lidar_profile"] == "Mid_360_NR":

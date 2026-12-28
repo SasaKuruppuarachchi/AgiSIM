@@ -26,7 +26,7 @@ class HospitalFlight25CliTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         for option in ("--headless", "--gui", "--namespace", "--id", "--environment",
                        "--px4-dir", "--physics-dt", "--preflight", "--print-command",
-                       "--chase-cam", "--no-chase-cam", "--splat-mode", "--save-splat", "--splat-depth", "--splat-out", "--leds", "--livox-imu", "--flow", "--wind"):
+                       "--chase-cam", "--no-chase-cam", "--splat-mode", "--save-splat", "--splat-depth", "--splat-out", "--leds", "--livox-imu", "--flow", "--wind", "--ground-effect"):
             self.assertIn(option, result.stdout)
         self.assertNotIn("AGIPIX_ENVIRONMENT_LOADED", result.stdout)
 
@@ -190,6 +190,18 @@ class HospitalFlight25CliTest(unittest.TestCase):
                 self.assertEqual("--wind" in command, bool(flags))
                 if flags:
                     self.assertTrue(command[command.index("--wind") + 1].startswith("/"))
+
+    def test_ground_effect_default_off_with_optional_settings_file(self) -> None:
+        for flags, want in (((), None), (("--ground-effect",), "default"), (("--ground-effect", "some.json"), "/")):
+            with self.subTest(flags=flags):
+                result = self.run_cli(*flags, "--print-command")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                plan_text, command_text = result.stdout.split("\nLaunch command (cleaned environment):\n")
+                command = shlex.split(command_text.splitlines()[0])
+                self.assertEqual("--ground-effect" in command, want is not None)
+                self.assertTrue(str(json.loads(plan_text).get("ground_effect")).startswith(str(want)))
+                if want == "/":
+                    self.assertTrue(command[command.index("--ground-effect") + 1].startswith("/"))
 
     def test_leds_default_off_and_reach_canonical_script_when_enabled(self) -> None:
         for flags in ((), ("--leds",), ("--gui", "--leds"), ("--splat-mode", "--leds")):
